@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -28,6 +29,62 @@ else:
 
 
 class InstallTest(unittest.TestCase):
+    def test_install_uses_custom_config_paths_without_override_or_hooks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            fake = home / "xcrun"
+            fake.write_text(FAKE)
+            fake.chmod(0o755)
+            codex = home / "custom-codex"
+            claude = home / "custom-claude"
+            codex.mkdir()
+            instructions = codex / "AGENTS.md"
+            instructions.write_text("Existing Codex preferences.")
+            home_agents = home / "AGENTS.md"
+            home_agents.write_text("Home directory instructions.\n")
+            env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex),
+                       CLAUDE_CONFIG_DIR=str(claude),
+                       FAKE_INVENTORY=str(home / "devices"),
+                       PATH=f"{home}:{os.environ['PATH']}")
+            env.pop("SIM_POOL_HOME", None)
+
+            result = subprocess.run([ROOT / "install-sim-pool"], env=env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"Configured {instructions}", result.stdout)
+            self.assertIn(f"Configured {claude / 'CLAUDE.md'}", result.stdout)
+            self.assertTrue(instructions.read_text().startswith("Existing Codex preferences.\n\n"))
+            for path in (instructions, claude / "CLAUDE.md"):
+                text = path.read_text()
+                self.assertEqual(text.count("## Local iOS simulator pool"), 1)
+                self.assertEqual(text.count("## Temporary iOS simulators"), 1)
+                self.assertIn(f"{ROOT / 'sim-pool'} test -scheme <scheme>", text)
+            self.assertEqual(home_agents.read_text(), "Home directory instructions.\n")
+            self.assertFalse((codex / "AGENTS.override.md").exists())
+            self.assertFalse((home / ".codex").exists())
+            self.assertFalse((home / ".claude").exists())
+            self.assertFalse((codex / "hooks.json").exists())
+            self.assertFalse((claude / "settings.json").exists())
+
+    def test_existing_sections_are_preserved_and_only_missing_heading_is_appended(self):
+        add_instructions = runpy.run_path(str(ROOT / "install-sim-pool"))["add_instructions"]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "AGENTS.md"
+            existing = "Preferences.\n\n## Local iOS simulator pool\n\nKeep existing rules.\n"
+            path.write_text(existing)
+            source = ROOT / "sim-pool"
+
+            add_instructions(path, source)
+            updated = path.read_text()
+            self.assertTrue(updated.startswith(existing))
+            self.assertEqual(updated.count("## Local iOS simulator pool"), 1)
+            self.assertEqual(updated.count("## Temporary iOS simulators"), 1)
+            self.assertNotIn("test -scheme", updated)
+            self.assertIn(f"{source} temporary REQUEST_ID", updated)
+
+            add_instructions(path, source)
+            self.assertEqual(path.read_text(), updated)
+
     def test_reinstall_reuses_devices_preserves_instructions_and_link(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)

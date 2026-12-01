@@ -1,6 +1,25 @@
 # Sim Pool
 
-Run local iOS XCTest jobs on a shared pool of disposable simulators. Jobs wait at the configured limit. The runner chooses a UDID, streams Xcode output, then erases and shuts down its device.
+Sim Pool coordinates local iOS simulators when several terminal sessions or AI
+agents run tests on the same Mac. Instead of each session starting its own
+simulator, jobs share a pool with a fixed capacity (two devices by default).
+When capacity is full, the next job waits.
+
+Run `sim-pool test -scheme MyApp` in your app directory. Sim Pool reserves a
+device, boots it, streams `xcodebuild` output, and shuts down and erases the
+device afterward. Test results and build caches stay on the Mac. Interactive
+work such as screenshots uses a reservation kept open with `sim-pool hold`.
+
+The project includes a Python CLI, an installer that adds user-level Codex and
+Claude Code instructions, and optional tool-call guards. It runs locally
+without a daemon, service, or third-party Python packages.
+
+- [Install and run your first test](#install)
+- [What the installer changes, including AGENTS.md](#what-the-installer-changes)
+- [Command reference](#command-reference)
+- [Guard agent tool calls](#guard-agent-tool-calls)
+- [Request a temporary device](#request-a-temporary-device)
+- [Develop](#develop)
 
 ## Requirements
 
@@ -24,7 +43,8 @@ xcrun simctl list runtimes
 git clone https://github.com/NikitaSkripchenko/sim-pool.git
 cd sim-pool
 ./install-sim-pool
-"$HOME/.local/bin/sim-pool" status
+export PATH="$HOME/.local/bin:$PATH"
+sim-pool status
 ```
 
 Expect two available devices, `Sim Pool A` and `Sim Pool B`. The installer
@@ -39,10 +59,26 @@ from the lists above:
 ./install-sim-pool --device DEVICE_TYPE_IDENTIFIER --runtime RUNTIME_IDENTIFIER
 ```
 
-Add `~/.local/bin` to your shell's `PATH` to use the shorter `sim-pool`
-command in the examples below. Open fresh agent sessions after installation.
+The `export` above applies to the current shell. Add it to your shell profile
+(for example, `~/.zshrc`) to keep the command available in new terminals.
+The installer does not edit your shell profile. Open fresh agent sessions after installation.
 To enforce the workflow on supported agent tool calls, see
 [Guard agent tool calls](#guard-agent-tool-calls).
+
+From your app directory, run your first test:
+
+```sh
+cd /path/to/MyApp
+sim-pool test -scheme MyApp
+# For a workspace:
+sim-pool test -workspace MyApp.xcworkspace -scheme MyApp
+```
+
+Replace the example app path and scheme with your own. Expect reservation,
+boot, result-bundle path, and cleanup messages, plus Xcode's test output.
+After the run, `sim-pool status` should show the released device as `available`.
+
+### Use existing devices instead
 
 To use two existing disposable devices, set up their UDIDs manually:
 
@@ -54,6 +90,71 @@ sim-pool init FIRST_UDID SECOND_UDID
 ```
 
 Run commands from the repository root. Pick two available, shut-down iOS devices from the default set that are safe to erase. Use freshly configured devices if your first job needs a clean simulator. Initialization only records the two UDIDs.
+
+This manual setup does not add agent instructions or hooks. Run
+`./install-sim-pool` afterward to add the instructions; it reuses the
+configured pool. Add `--hooks` if you also want the tool-call guards.
+
+## What the installer changes
+
+Run `./install-sim-pool` once per macOS account. It makes these changes:
+
+| Location | Change |
+| --- | --- |
+| CoreSimulator default device set | Creates `Sim Pool A` and `Sim Pool B` if no pool is configured. |
+| `~/Library/Application Support/sim-pool/pool.json` | Records pool UDIDs; later holds reservations and temporary-device requests. |
+| `~/.local/bin/sim-pool` | Creates a symlink to this checkout's `sim-pool` executable. An unrelated existing command causes installation to stop. |
+| `~/.codex/AGENTS.md` | Appends simulator instructions, unless the override file described below exists. |
+| `~/.claude/CLAUDE.md` | Appends simulator instructions, including the interactive reservation rule. |
+| `~/.codex/hooks.json` | With `--hooks` only: installs the Sim Pool `PreToolUse` guard. |
+| `~/.claude/settings.json` | With `--hooks` only: installs the same guard while preserving unrelated settings and hooks. |
+
+### Which AGENTS.md is changed?
+
+The installer writes to the user's **Codex configuration directory**. It does
+not change `/AGENTS.md`, `~/AGENTS.md`, or any project's `AGENTS.md`.
+The `AGENTS.md` in this repository guides development of Sim Pool itself;
+the installer does not copy it to the user configuration.
+
+The exact destination is selected in `install-sim-pool`:
+
+1. Use `$CODEX_HOME` when set, otherwise `~/.codex`.
+2. If `AGENTS.override.md` is an existing file in that directory, append to it.
+3. Otherwise append to `AGENTS.md`, creating it if necessary.
+
+Claude's destination is `$CLAUDE_CONFIG_DIR/CLAUDE.md` when that variable is
+set, otherwise `~/.claude/CLAUDE.md`. The hook configuration files use those
+same configuration directories. The installer prints each selected path as
+`Configured /actual/path/to/file`.
+
+### What instructions are added?
+
+For Codex, two sections are appended. The example below uses a placeholder
+checkout path; the installer writes the **absolute path on the user's Mac**,
+so agents can invoke the CLI from any project directory:
+
+```markdown
+## Local iOS simulator pool
+
+For local iOS XCTest, use `/absolute/path/to/sim-pool/sim-pool test -scheme <scheme>`. Pass project, workspace, or prebuilt test options as needed. Use `/absolute/path/to/sim-pool/sim-pool status` to check capacity. Wait if the pool is full. Leave externally started simulators to their owners.
+
+## Temporary iOS simulators
+
+Reuse existing simulators first. If the deliverable requires a device type or iOS runtime the available simulators cannot provide, explain the concrete need and use `/absolute/path/to/sim-pool/sim-pool request --device TYPE --runtime RUNTIME --reason PURPOSE --why-not-pool MISMATCH`. Present the request to the user. Ask them to run the printed approval command in their Terminal and do not approve on their behalf. After approval, run `/absolute/path/to/sim-pool/sim-pool temporary REQUEST_ID`, wait for the UDID and use it for interactive simulator calls. Save artifacts on the Mac. Stop the reservation after the task so Sim Pool can delete the device.
+```
+
+Existing content is preserved. Each section is added only if its exact heading
+is absent as a complete line. Re-running the installer does **not** duplicate
+sections, but it also does **not** refresh an existing section's text. To refresh
+outdated rules or paths, manually remove just the two Sim Pool sections from
+the selected file and rerun the installer. Keep unrelated instructions.
+The installer does not create a backup of instruction files.
+
+Instructions tell agents which commands to use; optional hooks reject known
+tool calls that bypass that workflow. Open a fresh Codex or Claude Code
+session after installation so the client can load the changes. Neither
+mechanism imposes a system-wide simulator limit; see
+[How the limit works](#how-the-limit-works).
 
 ## Run tests
 
@@ -187,6 +288,54 @@ The runner counts devices in the default and Xcode parallel-testing sets. A visi
 
 By default, the state, per-project/per-device build caches and test results live in `~/Library/Application Support/sim-pool`. Use the same location across sessions. The CLI has no daemon and needs no SimSlim install. When no runs are active, old result bundles and build caches can be removed independently of the pool state.
 
+## Command reference
+
+Run `sim-pool` commands from your app directory unless noted otherwise.
+Administrative commands blocked by installed agent hooks must be run by the
+user in Terminal.
+
+| Command | Purpose |
+| --- | --- |
+| `./install-sim-pool [--hooks] [--device TYPE] [--runtime RUNTIME] [--repo PATH]` | Run from this checkout: install using that checkout (or `--repo`), configure a new pool if needed, and append user instructions. Hooks are opt-in. |
+| `sim-pool init FIRST_UDID SECOND_UDID` | Register exactly two different, available, shut-down iOS simulators in the default set. Fails if a pool already exists. |
+| `sim-pool add UDID` | Add another disposable iOS device and raise the capacity by one. |
+| `sim-pool status` | Show the limit, visible active count, reservations, and blocked or available slots. |
+| `sim-pool test XCODE_OPTIONS...` | Queue an XCTest run; select the destination and disable Xcode's parallel test workers. |
+| `sim-pool hold [UDID]` | Reserve and boot an existing device until Ctrl-C; print its UDID when ready. |
+| `sim-pool request --device TYPE --runtime RUNTIME --reason PURPOSE --why-not-pool MISMATCH` | Record the need for a temporary device and print a request ID and approval command. |
+| `sim-pool approve REQUEST_ID` | User-only Terminal step: approve one temporary device for 30 minutes. |
+| `sim-pool temporary REQUEST_ID` | Wait for capacity, consume approval, create and hold a temporary device; delete it on release. |
+| `sim-pool recover IDENTIFIER` | Retry cleanup of a recorded reservation after its owner and worker exit. Use the identifier shown by `status` or the failure message. |
+| `sim-pool prune [--keep UDID] [--delete UDID ...]` | Preview candidates, or permanently delete explicitly selected shut-down, unprotected devices. Repeat `--keep` as needed. |
+
+### Configuration and files
+
+| Setting or path | Default / behavior |
+| --- | --- |
+| `SIM_POOL_HOME` | CLI and hook state directory; defaults to `~/Library/Application Support/sim-pool`. All cooperating sessions must share it. The installer rejects a different location for the shared installation. |
+| `CODEX_HOME` | Codex instruction and hook directory; defaults to `~/.codex`. |
+| `CLAUDE_CONFIG_DIR` | Claude instruction and hook directory; defaults to `~/.claude`. |
+| `pool.json`, `lock` | Shared runtime state and process lock inside the state directory. Do not edit while jobs are active. |
+| `build/<project-hash>/<UDID>/` | Default per-project/per-device Derived Data cache inside the state directory. Override with `-derivedDataPath`; not added for prebuilt tests. |
+| `results/<random-id>.xcresult` | Default result bundle inside the state directory. Override with `-resultBundlePath`. |
+
+## Remove the agent integration
+
+There is no uninstall command. After all jobs and interactive reservations
+finish:
+
+1. In the instruction files printed by the installer, remove only the
+   `## Local iOS simulator pool` and `## Temporary iOS simulators` sections.
+2. If you installed hooks, remove only the command hook pointing to this
+   checkout's `sim-pool-hook` from the two client configurations. Preserve
+   other hooks and settings.
+3. Remove `~/.local/bin/sim-pool` if it still points to this checkout. Open
+   fresh agent sessions.
+
+These steps leave pool devices, state, caches, and results on disk. Review
+them separately in Terminal before deleting anything. Keep `pool.json` while
+any reservation may still need recovery.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -194,6 +343,8 @@ By default, the state, per-project/per-device build caches and test results live
 | A run is waiting with both pool devices shown as available | Run `sim-pool status`. Simulators already running outside the pool count toward the limit. Shut down any external devices you are finished using. |
 | Simulator controls are blocked | Start `sim-pool hold`, wait for the UDID, and pass it to the tool. Keep the lease running while you interact with the device. |
 | A slot stays blocked after a crash | Check the recorded process in `sim-pool status`. After it exits, run `sim-pool recover UDID` to retry cleanup. |
+| Agent instructions seem missing | Check the installer's `Configured ...` output, `CODEX_HOME`, and `AGENTS.override.md`. Open a fresh session. Existing Sim Pool sections are not automatically updated. |
+| `sim-pool: command not found` | Add `~/.local/bin` to `PATH`, or use `"$HOME/.local/bin/sim-pool"`. Keep the original checkout in place. |
 
 ## Develop
 
@@ -202,3 +353,24 @@ python3 -m unittest discover -s tests -v
 ```
 
 Tests run the actual CLI in separate processes with isolated simulator and Xcode fixtures.
+They do not boot real simulators or modify your actual agent configuration.
+The project uses Python's standard library and has no separate build, linter,
+or type-checker configuration.
+
+For a focused installer check and JSON validation:
+
+```sh
+python3 -m unittest discover -s tests -p 'test_install.py' -v
+python3 -m json.tool features.json > /dev/null
+python3 -m json.tool handoff.json > /dev/null
+git diff --check
+```
+
+Repository context for contributors and coding agents:
+
+- [AGENTS.md](AGENTS.md): architecture, development commands, and simulator ownership rules.
+- [features.json](features.json): implemented features, acceptance criteria, and supporting tests.
+- [handoff.json](handoff.json): current handoff, verification evidence, and known follow-up work.
+
+The two JSON files are maintained project documentation; the CLI does not
+read them. Update them when behavior or verification status changes.
