@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "project": "sim-pool",
+  "description": "Feature inventory derived from the CLI, installer, hooks, and fixture-based tests. This file is documentation, not runtime configuration.",
+  "updated_at": "2026-12-01",
+  "status_definitions": {
+    "implemented": "Present in source; see tests for covered behavior and handoff.json for the latest verification run."
+  },
+  "features": [
+    {
+      "id": "shared-capacity",
+      "status": "implemented",
+      "description": "Coordinate concurrent jobs through a file-locked local pool, initially containing two disposable iOS simulators.",
+      "acceptance_criteria": [
+        "Concurrent jobs reserve distinct devices and wait when capacity is full.",
+        "Visible external active devices consume capacity.",
+        "Adding an eligible shut-down device increases capacity; duplicates are rejected."
+      ],
+      "implementation": ["sim-pool:initialize", "sim-pool:reserve", "sim-pool:add_slot"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_queues_third_run_and_preserves_two_distinct_devices",
+        "tests/test_cli.py:PoolTest.test_counts_manual_boot_and_cancels_running_test",
+        "tests/test_cli.py:PoolTest.test_add_expands_capacity_to_four_and_rejects_duplicates"
+      ]
+    },
+    {
+      "id": "xctest-runner",
+      "status": "implemented",
+      "description": "Run xcodebuild tests on a reserved simulator with a controlled destination and parallelism.",
+      "acceptance_criteria": [
+        "Forward caller Xcode options and return the test exit code.",
+        "Select a simulator UDID and disable parallel test workers.",
+        "Reject destination and parallelism overrides before admission."
+      ],
+      "implementation": ["sim-pool:CONTROLLED_FLAGS", "sim-pool:test"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_passes_xcode_arguments_and_returns_test_exit_code",
+        "tests/test_cli.py:PoolTest.test_rejects_destination_overrides"
+      ]
+    },
+    {
+      "id": "prebuilt-tests",
+      "status": "implemented",
+      "description": "Accept a prebuilt .xctestrun bundle so compilation can happen before reserving capacity.",
+      "acceptance_criteria": [
+        "Use test-without-building when -xctestrun is supplied.",
+        "Reject -scheme, -project, and -workspace with -xctestrun before boot."
+      ],
+      "implementation": ["sim-pool:test"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_uses_prebuilt_test_action",
+        "tests/test_cli.py:PoolTest.test_rejects_project_options_with_prebuilt_tests_before_boot"
+      ]
+    },
+    {
+      "id": "test-artifacts",
+      "status": "implemented",
+      "description": "Retain host-side result bundles and per-project/per-device Derived Data, with lightweight failure diagnostics by default.",
+      "acceptance_criteria": [
+        "Default result bundles live in the shared state directory's results folder.",
+        "Default Derived Data is isolated by project directory hash and simulator UDID.",
+        "Caller-provided artifact paths are preserved; diagnostics default to never unless overridden."
+      ],
+      "implementation": ["sim-pool:test"],
+      "tests": ["tests/test_cli.py:PoolTest.test_defaults_to_lightweight_failure_diagnostics"],
+      "coverage_notes": "Default diagnostics are asserted. Real .xcresult contents, cache reuse, and caller artifact-path overrides are not covered by dedicated tests."
+    },
+    {
+      "id": "cancellation-and-cleanup",
+      "status": "implemented",
+      "description": "Handle cancellation and erase reusable devices after tests without erasing unrelated external devices.",
+      "acceptance_criteria": [
+        "SIGINT cancels waiting or running tests with exit code 130.",
+        "A cancelled waiter never starts Xcode or erases an external device.",
+        "Failed cleanup blocks the affected reservation until recovery."
+      ],
+      "implementation": ["sim-pool:cancel", "sim-pool:run_worker", "sim-pool:clean", "sim-pool:cleanup"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_counts_manual_boot_and_cancels_running_test",
+        "tests/test_cli.py:PoolTest.test_queued_cancel_never_runs_or_erases_an_external_device",
+        "tests/test_cli.py:PoolTest.test_failed_erase_keeps_slot_blocked_until_recovery"
+      ]
+    },
+    {
+      "id": "crash-recovery",
+      "status": "implemented",
+      "description": "Record owner and worker processes so interrupted reservations can be inspected and safely recovered.",
+      "acceptance_criteria": [
+        "Recovery refuses to clean a reservation while its owner or worker is alive.",
+        "After processes exit, recover retries cleanup and releases the reservation.",
+        "Status reports blocked or abandoned reservations with process and project context."
+      ],
+      "implementation": ["sim-pool:run_worker", "sim-pool:recover", "sim-pool:status"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_runner_death_does_not_erase_a_live_worker",
+        "tests/test_cli.py:PoolTest.test_failed_erase_keeps_slot_blocked_until_recovery"
+      ]
+    },
+    {
+      "id": "interactive-reservations",
+      "status": "implemented",
+      "description": "Keep an existing simulator reserved for interactive tools with hold [UDID].",
+      "acceptance_criteria": [
+        "Print the UDID only after boot and mark the reservation ready.",
+        "Supported interactive tool calls require an explicit UDID with a ready, live reservation.",
+        "Pool devices are erased on release; external devices retain data and starting boot state."
+      ],
+      "implementation": ["sim-pool:hold", "sim-pool:hold_lease", "sim-pool:clean", "sim-pool-hook:interactive_lease"],
+      "tests": ["tests/test_cli.py:PoolTest.test_hold_enables_claude_interaction_until_cleanup"],
+      "coverage_notes": "Covers pool and initially shut-down external devices. Restoring an initially booted external device is not covered by a dedicated test."
+    },
+    {
+      "id": "temporary-device-approval",
+      "status": "implemented",
+      "description": "Create a temporary simulator only after a user approves a justified device/runtime request.",
+      "acceptance_criteria": [
+        "A request records device, runtime, purpose, and why existing devices cannot meet the need.",
+        "Approval is single-use with a 30-minute deadline, checked while waiting for capacity.",
+        "Temporary devices use shared capacity and are deleted on release or later recovery.",
+        "Agent instructions and supported hooks route approval to the user's Terminal."
+      ],
+      "implementation": ["sim-pool:request_device", "sim-pool:approve_device", "sim-pool:approved_request", "sim-pool:start_temporary"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_approved_temporary_device_obeys_queue_and_is_deleted",
+        "tests/test_cli.py:PoolTest.test_recover_deletes_temporary_device_after_runner_dies",
+        "tests/test_hooks.py:HookTest.test_blocks_direct_simulator_commands"
+      ],
+      "coverage_notes": "Approval requirement, queueing, single use, deletion, and crash recovery are covered. Expiration while waiting has no dedicated test."
+    },
+    {
+      "id": "installer-and-agent-instructions",
+      "status": "implemented",
+      "description": "Install a CLI symlink, reuse a configured pool, and append user-level Codex and Claude instructions without replacing unrelated content.",
+      "acceptance_criteria": [
+        "Reuse existing pool configuration and avoid duplicate instruction sections on reinstall.",
+        "Respect CODEX_HOME and CLAUDE_CONFIG_DIR; prefer an existing Codex AGENTS.override.md.",
+        "Preserve existing instruction text, including Sim Pool sections already present.",
+        "Leave /AGENTS.md, ~/AGENTS.md, and project-level AGENTS.md files unchanged."
+      ],
+      "implementation": ["install-sim-pool:main", "install-sim-pool:create_pool", "install-sim-pool:add_instructions"],
+      "tests": [
+        "tests/test_install.py:InstallTest.test_reinstall_reuses_devices_preserves_instructions_and_link",
+        "tests/test_install.py:InstallTest.test_install_uses_custom_config_paths_without_override_or_hooks",
+        "tests/test_install.py:InstallTest.test_existing_sections_are_preserved_and_only_missing_heading_is_appended"
+      ]
+    },
+    {
+      "id": "optional-tool-guards",
+      "status": "implemented",
+      "description": "Opt-in PreToolUse hooks steer known shell and simulator MCP calls through Sim Pool.",
+      "acceptance_criteria": [
+        "Block known direct XCTest, simulator mutation, and approval commands.",
+        "Allow standard builds, inventory, and Sim Pool test or temporary commands.",
+        "Preserve unrelated hooks and replace legacy Sim Pool static-device exceptions.",
+        "Do not grant access solely from a legacy device allowlist."
+      ],
+      "implementation": ["install-sim-pool:add_hook", "sim-pool-hook:blocks_shell", "sim-pool-hook:blocks"],
+      "tests": [
+        "tests/test_hooks.py:HookTest.test_blocks_direct_simulator_commands",
+        "tests/test_hooks.py:HookTest.test_allows_builds_inventory_and_pool",
+        "tests/test_hooks.py:HookTest.test_blocks_mcp_launch_and_allows_read_only",
+        "tests/test_hooks.py:HookTest.test_legacy_allowlist_does_not_grant_access_without_lease",
+        "tests/test_install.py:InstallTest.test_reinstall_reuses_devices_preserves_instructions_and_link"
+      ]
+    },
+    {
+      "id": "reviewed-device-pruning",
+      "status": "implemented",
+      "description": "Preview retired simulators and delete only explicit, eligible UDIDs from the default or testing device set.",
+      "acceptance_criteria": [
+        "Preview without deleting when no --delete list is supplied.",
+        "Protect pool devices, recorded reservations, and explicit --keep devices.",
+        "Reject the whole selection before deleting if a target is active, protected, or missing."
+      ],
+      "implementation": ["sim-pool:prune"],
+      "tests": [
+        "tests/test_cli.py:PoolTest.test_prune_previews_then_deletes_only_requested_devices",
+        "tests/test_cli.py:PoolTest.test_prune_rejects_entire_batch_if_a_target_is_protected_or_running"
+      ],
+      "coverage_notes": "Fixtures cover default-set devices. Testing-set deletion is implemented but has no dedicated fixture case. Runtime deletion failures can leave a partial batch."
+    }
+  ]
+}

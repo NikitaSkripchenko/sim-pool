@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "project": "sim-pool",
+  "updated_at": "2026-12-01",
+  "purpose": "Maintained project handoff for contributors and coding agents; not consumed by the CLI.",
+  "summary": "Local macOS simulator coordination for concurrent XCTest and interactive agent jobs. The documentation explains first use and exactly how installation appends user-level Codex/Claude rules.",
+  "task": {
+    "objective": "Add repository agent guidance, populate feature and handoff context, and clarify installation and user AGENTS.md behavior in README.",
+    "status": "completed",
+    "scope": [
+      "Add repository AGENTS.md with architecture, verification commands, and simulator ownership invariants.",
+      "Document implemented capabilities and test coverage in features.json.",
+      "Expand README with quick start, installation side effects, exact instruction destinations, and integration removal.",
+      "Extend installer tests for custom configuration paths and append-only section handling."
+    ],
+    "runtime_behavior_changed": false
+  },
+  "architecture": {
+    "platform": "macOS with Xcode and an installed iOS Simulator runtime",
+    "language": "Python 3.9+; standard library only",
+    "entry_points": {
+      "sim-pool": "CLI, admission, locked state, Xcode worker processes, cleanup, recovery, and temporary requests",
+      "install-sim-pool": "Pool setup, symlink, user instructions, optional hooks",
+      "sim-pool-hook": "Known shell/MCP tool-call guard and interactive reservation lookup"
+    },
+    "state_directory": "~/Library/Application Support/sim-pool; CLI and hook support SIM_POOL_HOME",
+    "state_files": ["pool.json", "lock"],
+    "artifacts": ["results/<random-id>.xcresult", "build/<project-directory-hash>/<UDID>/"],
+    "coordination": "fcntl file lock for admission/state changes; Xcode runs outside the lock; no daemon; no strict FIFO guarantee"
+  },
+  "installation_contract": {
+    "codex_directory": "$CODEX_HOME when set, otherwise ~/.codex",
+    "codex_instructions": "Append to an existing AGENTS.override.md, otherwise AGENTS.md in the Codex directory",
+    "claude_directory": "$CLAUDE_CONFIG_DIR when set, otherwise ~/.claude",
+    "claude_instructions": "Append to CLAUDE.md in the Claude directory",
+    "section_headings": ["## Local iOS simulator pool", "## Temporary iOS simulators"],
+    "reinstall": "Append only missing exact-heading sections; do not update existing text; no instruction-file backups are created",
+    "untouched_instruction_locations": ["/AGENTS.md", "~/AGENTS.md", "project-level AGENTS.md"],
+    "repository_agents_file": "Development guidance only; not copied by the installer",
+    "optional_hooks": ["$CODEX_HOME/hooks.json (default ~/.codex/hooks.json)", "$CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json)"],
+    "activation": "Open fresh agent sessions after installation"
+  },
+  "verification": {
+    "status": "passed",
+    "verified_on": "2026-12-01",
+    "unit_tests_passed": 23,
+    "unit_tests_failed": 0,
+    "commands": [
+      "python3 -m unittest discover -s tests -v",
+      "python3 -m unittest discover -s tests -p 'test_install.py' -v",
+      "python3 -m json.tool features.json > /dev/null",
+      "python3 -m json.tool handoff.json > /dev/null",
+      "git diff --check"
+    ],
+    "environment": "Fake xcrun/xcodebuild processes, temporary state and home/configuration directories",
+    "real_xcode_test_run": false,
+    "additional_checks": [
+      "All 11 feature IDs are unique and implementation/test references resolve in source.",
+      "Local README file links resolve.",
+      "The README Codex instruction example exactly matches installer-generated text."
+    ],
+    "notes": "Fixture suite passed. No real simulators or user agent configurations were changed by tests. No separate build, lint, or type-check configuration exists."
+  },
+  "known_limitations": [
+    "Capacity governs cooperating managed starts; manual tools, indirect scripts, custom device sets, and other macOS users can bypass its inventory or guards.",
+    "Hooks check that a ready interactive reservation has a live owner, not the identity of the calling agent.",
+    "Instruction sections are append-only; changing checkout paths or generated wording requires manually removing the managed sections before reinstalling.",
+    "The installed CLI symlink and generated absolute instruction paths require keeping the checkout in place.",
+    "Crash or cleanup failure may require manual recover after all recorded processes exit.",
+    "Deletion failures during prune can leave a partially completed batch.",
+    "Fixture tests do not establish live Xcode/client compatibility or real artifact contents."
+  ],
+  "follow_up_candidates": [
+    {
+      "item": "Add dedicated tests for approval expiry while queued, initially booted external reservations, testing-set pruning, and artifact-path overrides.",
+      "status": "not_started",
+      "reason": "Implemented paths currently lack focused coverage; see features.json coverage_notes."
+    },
+    {
+      "item": "Consider managed-section refresh and uninstall commands if requested.",
+      "status": "not_started",
+      "reason": "Current behavior is documented as append-only with manual integration removal; changes need a user-content preservation design."
+    }
+  ],
+  "resume": [
+    "Read AGENTS.md and README.md, then inspect git status before editing.",
+    "Use features.json to locate relevant implementation and tests; verify claims against source.",
+    "Run fixture tests for development; use sim-pool test only for actual iOS XCTest work.",
+    "Never run temporary-device approval on behalf of the user or modify actual user agent configuration as a test."
+  ]
+}
