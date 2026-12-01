@@ -12,6 +12,7 @@ import tempfile
 
 
 MARKER = "## Local iOS simulator pool"
+TEMPORARY_MARKER = "## Temporary iOS simulators"
 
 
 def run(*args, capture=False):
@@ -39,13 +40,27 @@ def add_instructions(path, source, *, claude=False):
             "unmanaged simulator. Do not attach to either pool device unless the "
             "current task holds its reservation."
         )
+    temporary = (
+        f"{TEMPORARY_MARKER}\n\n"
+        "Reuse existing simulators first. If the deliverable requires a device type or iOS "
+        "runtime the available simulators cannot provide, explain the concrete need and "
+        f"use `{source} request --device TYPE --runtime RUNTIME --reason PURPOSE "
+        "--why-not-pool MISMATCH`. Present the request to the user. Ask them to run the "
+        "printed approval command in their Terminal and do not approve on their behalf. "
+        f"After approval, run `{source} temporary REQUEST_ID`, wait for the UDID and use it "
+        "for interactive simulator calls. Save artifacts on the Mac. Stop the reservation "
+        "after the task so Sim Pool can delete the device."
+    )
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     with os.fdopen(fd, "r+", encoding="utf-8") as file:
         existing = file.read()
-        if MARKER not in existing.splitlines():
+        headings = existing.splitlines()
+        additions = [text for heading, text in ((MARKER, block), (TEMPORARY_MARKER, temporary))
+                     if heading not in headings]
+        if additions:
             if existing:
                 file.write("\n" if existing.endswith("\n") else "\n\n")
-            file.write(block + "\n")
+            file.write("\n\n".join(additions) + "\n")
 
 
 def create_pool(source, state, device, runtime):

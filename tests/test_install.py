@@ -68,6 +68,10 @@ class InstallTest(unittest.TestCase):
             claude = (home / ".claude/CLAUDE.md").read_text()
             self.assertEqual(claude.count("## Local iOS simulator pool"), 1)
             self.assertIn("current task holds its reservation", claude)
+            for instructions in (override.read_text(), claude):
+                self.assertEqual(instructions.count("## Temporary iOS simulators"), 1)
+                self.assertIn("do not approve on their behalf", instructions)
+                self.assertIn("temporary REQUEST_ID", instructions)
             self.assertEqual((home / ".local/bin/sim-pool").resolve(), ROOT / "sim-pool")
             codex_hooks = json.loads((codex / "hooks.json").read_text())["hooks"]["PreToolUse"]
             claude_hooks = json.loads(settings.read_text())["hooks"]["PreToolUse"]
