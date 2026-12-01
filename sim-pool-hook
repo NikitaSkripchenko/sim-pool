@@ -41,7 +41,7 @@ def is_simulator_command(words):
             if argument in {"simctl", "xcodebuild"}:
                 program, args = argument, args[index + 1:]
                 break
-    if program == "sim-pool" and args and args[0] in {"init", "add", "prune"}:
+    if program == "sim-pool" and args and args[0] in {"init", "add", "prune", "approve"}:
         return True
     if program == "xcodebuild":
         values = iter(args)

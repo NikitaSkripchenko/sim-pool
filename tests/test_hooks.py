@@ -22,6 +22,7 @@ class HookTest(unittest.TestCase):
             "xcrun simctl delete UDID",
             "xcrun simctl create Name Type Runtime",
             "sim-pool add UDID",
+            "sim-pool approve REQUEST_ID",
         ):
             with self.subTest(command=command):
                 result = self.call("Bash", command=command)
@@ -33,6 +34,7 @@ class HookTest(unittest.TestCase):
                         "xcodebuild -scheme test build-for-testing",
                         "xcrun simctl list devices booted --json",
                         "sim-pool test -scheme Demo",
+                        "sim-pool temporary REQUEST_ID",
                         "git log --grep='xcodebuild test'"):
             with self.subTest(command=command):
                 self.assertEqual(self.call("Bash", command=command).returncode, 0)

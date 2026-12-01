@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IDS = ["00000000-0000-4000-8000-00000000000" + str(i) for i in range(1, 4)]
 
 FAKE = """#!/usr/bin/env python3
-import fcntl, json, os, sys, time
+import fcntl, json, os, sys, time, uuid
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -24,17 +24,27 @@ with path.open('r+') as file:
         file.seek(0)
         json.dump(devices, file)
         file.truncate()
+    names_path = path.with_suffix('.names')
+    names = json.loads(names_path.read_text()) if names_path.exists() else {}
     if Path(sys.argv[0]).name == 'xcrun':
         args = args[1:]
         if args[:2] == ['--set', 'testing']:
             print('{"devices":{}}')
         elif args[0] == 'list':
             print(json.dumps({'devices': {'com.apple.CoreSimulator.SimRuntime.iOS-27-0': [
-                {'udid': id, 'name': id[-1], 'state': state, 'isAvailable': True}
+                {'udid': id, 'name': names.get(id, id[-1]), 'state': state, 'isAvailable': True}
                 for id, state in devices.items()
             ]}}))
         else:
             command, id = args[:2]
+            if command == 'create':
+                new_id = str(uuid.uuid4()).upper()
+                devices[new_id] = 'Shutdown'
+                names[new_id] = id
+                names_path.write_text(json.dumps(names))
+                save()
+                print(new_id)
+                sys.exit()
             if command == 'erase' and os.environ.get('FAIL_ERASE'):
                 sys.exit(17)
             if command == 'delete':
@@ -243,6 +253,60 @@ class PoolTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 0)
                 self.assertEqual(decision(), 2)
                 self.assertEqual(json.loads(self.devices.read_text())[udid], "Shutdown")
+
+    def test_approved_temporary_device_obeys_queue_and_is_deleted(self):
+        before = dict.fromkeys(IDS, "Shutdown")
+        request = self.cli("request", "--device", "iPad-Pro-13-inch-M5-12GB",
+                           "--runtime", "iOS-27-0",
+                           "--reason", "Capture the required App Store iPad screenshots.",
+                           "--why-not-pool", "Both pool devices are iPhones.")
+        self.assertEqual(request.returncode, 0, request.stderr)
+        approval = request.stdout.splitlines()[0]
+        self.assertNotEqual(self.cli("temporary", approval).returncode, 0)
+        self.assertEqual(json.loads(self.devices.read_text()), before)
+        self.assertEqual(self.cli("approve", approval).returncode, 0)
+        self.devices.write_text(json.dumps({**before, IDS[0]: "Booted", IDS[1]: "Booted"}))
+        run = self.start("temporary", approval)
+        with selectors.DefaultSelector() as selector:
+            selector.register(run.stderr, selectors.EVENT_READ)
+            self.assertTrue(selector.select(timeout=10), "No queue decision")
+            self.assertIn("Waiting", run.stderr.readline())
+        self.assertEqual(set(json.loads(self.devices.read_text())), set(IDS))
+        self.devices.write_text(json.dumps(before))
+        with selectors.DefaultSelector() as selector:
+            selector.register(run.stdout, selectors.EVENT_READ)
+            self.assertTrue(selector.select(timeout=15), "No temporary simulator")
+            udid = run.stdout.readline().strip()
+        self.assertNotIn(udid, IDS)
+        event = json.dumps({"tool_name": "mcp__Claude_Code_iOS_Simulator__control",
+                            "tool_input": {"action": "screenshot", "device": udid}})
+        result = subprocess.run([ROOT / "sim-pool-hook"], input=event, env=self.env,
+                                text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.cli("temporary", approval).returncode, 0)
+        run.send_signal(signal.SIGINT)
+        _, stderr = run.communicate(timeout=15)
+        self.assertEqual(run.returncode, 0, stderr)
+        self.assertEqual(json.loads(self.devices.read_text()), before)
+
+    def test_recover_deletes_temporary_device_after_runner_dies(self):
+        request = self.cli("request", "--device", "iPad-Pro-13-inch-M5-12GB",
+                           "--runtime", "iOS-27-0", "--reason", "Capture an iPad screenshot.",
+                           "--why-not-pool", "The available slots are iPhones.")
+        self.assertEqual(request.returncode, 0, request.stderr)
+        approval = request.stdout.splitlines()[0]
+        self.assertEqual(self.cli("approve", approval).returncode, 0)
+        run = self.start("temporary", approval)
+        with selectors.DefaultSelector() as selector:
+            selector.register(run.stdout, selectors.EVENT_READ)
+            self.assertTrue(selector.select(timeout=15), "No temporary simulator")
+            udid = run.stdout.readline().strip()
+        self.assertEqual(json.loads(self.devices.read_text())[udid], "Booted")
+        run.kill()
+        run.communicate(timeout=10)
+        result = self.cli("recover", udid)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(json.loads(self.devices.read_text())), set(IDS))
 
     def test_prune_previews_then_deletes_only_requested_devices(self):
         extra = "00000000-0000-4000-8000-000000000004"

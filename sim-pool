@@ -15,6 +15,7 @@ import time
 import uuid
 
 INITIAL_SIZE = 2
+APPROVAL_TTL = 30 * 60
 SIMCTL = ["xcrun", "simctl"]
 HOME = Path(os.environ.get("SIM_POOL_HOME", "~/Library/Application Support/sim-pool")).expanduser().resolve()
 CANCELLED = False
@@ -119,12 +120,13 @@ def add_slot(value):
     print(f"Added {udid}. Limit is now {len(state['devices'])}. Tests erase this device.")
 
 
-def reserve(*, interactive=False, requested=None):
+def reserve(*, interactive=False, requested=None, ticket=None):
     waiting = False
     while not CANCELLED:
         with locked():
             state = read_state()
             leases = state["leases"]
+            request = approved_request(state, ticket) if ticket else None
             devices = inventory()
             occupied = {udid for udid, lease in leases.items() if not lease.get("blocked")}
             occupied |= {udid for udid, device in devices.items() if device["state"] != "Shutdown"}
@@ -133,12 +135,21 @@ def reserve(*, interactive=False, requested=None):
                 device = devices.get(requested, {})
                 if not device.get("default") or not device.get("isAvailable"):
                     raise PoolError(f"{requested} must be an available device in the default set.")
-            for udid in [requested] if requested else state["devices"]:
+            if request and len(occupied) < limit and not CANCELLED:
+                leases[ticket] = {
+                    "owner": os.getpid(), "cwd": str(Path.cwd()), "interactive": True,
+                    "temporary": f"Sim Pool Temp {ticket}",
+                }
+                del state["requests"][ticket]
+                save_state(state)
+                return request
+            candidates = [] if ticket else [requested] if requested else state["devices"]
+            for udid in candidates:
                 device = devices.get(udid, {})
                 external = udid not in state["devices"]
                 allowed_states = {"Shutdown", "Booted"} if external else {"Shutdown"}
                 if (udid not in leases and device.get("isAvailable") and not CANCELLED
-                        and device["state"] in allowed_states and len(occupied | {udid}) <= limit):
+                        and device.get("default") and device["state"] in allowed_states and len(occupied | {udid}) <= limit):
                     leases[udid] = {"owner": os.getpid(), "cwd": str(Path.cwd())}
                     if interactive:
                         leases[udid]["interactive"] = True
@@ -228,8 +239,8 @@ def run_worker(udid, command, *, timeout=None, cancellable=False, stdout=None):
             update_lease(udid, worker=None)
 
 
-def device_command(udid, action, *args, cancellable=False, stdout=None):
-    code = run_worker(udid, SIMCTL + [action, udid, *args], timeout=120,
+def device_command(udid, action, *args, cancellable=False, stdout=None, target=None):
+    code = run_worker(udid, SIMCTL + [action, target or udid, *args], timeout=120,
                       cancellable=cancellable, stdout=stdout)
     if code and not (cancellable and CANCELLED):
         raise PoolError(f"simctl {action} failed for {udid} (exit {code}).")
@@ -237,21 +248,34 @@ def device_command(udid, action, *args, cancellable=False, stdout=None):
 
 def clean(udid):
     with locked():
-        lease = read_state()["leases"][udid]
+        state = read_state()
+        lease = state["leases"][udid]
         if alive(lease.get("worker"), group=True):
             raise PoolError(f"Worker for {udid} is still running.")
-    device = inventory().get(udid)
+    devices = inventory()
+    temporary = lease.get("temporary")
+    target = temporary_device(devices, temporary) if temporary else udid
+    if temporary and target is None:
+        return
+    if temporary and target in state["devices"]:
+        raise PoolError(f"Temporary device {target} is registered in the fixed pool.")
+    device = devices.get(target)
     if not device or not device["default"]:
         raise PoolError(f"Cannot locate {udid} in the default device set.")
     if lease.get("external") and lease.get("was_booted"):
         return
     if device["state"] != "Shutdown":
-        device_command(udid, "shutdown")
+        device_command(udid, "shutdown", target=target)
         deadline = time.monotonic() + 20
-        while inventory().get(udid, {}).get("state") != "Shutdown":
+        while inventory().get(target, {}).get("state") != "Shutdown":
             if time.monotonic() >= deadline:
                 raise PoolError(f"{udid} did not shut down.")
             time.sleep(0.25)
+    if temporary:
+        device_command(udid, "delete", target=target)
+        if target in inventory():
+            raise PoolError(f"Temporary device {target} is still listed after deletion.")
+        return
     if not lease.get("external"):
         device_command(udid, "erase")
     if inventory().get(udid, {}).get("state") != "Shutdown":
@@ -276,7 +300,7 @@ def recover(udid):
     with locked():
         state = read_state()
         lease = state["leases"].get(udid)
-        if lease is None or (udid not in state["devices"] and not lease.get("external")):
+        if lease is None or (udid not in state["devices"] and not (lease.get("external") or lease.get("temporary"))):
             raise PoolError("Recovery requires a recorded pool or interactive lease.")
         if alive(lease["owner"]) or alive(lease.get("worker"), group=True):
             raise PoolError("The recorded owner or worker is still running.")
@@ -399,11 +423,94 @@ def test(args):
     return code or (0 if cleaned else 1)
 
 
+def temporary_device(devices, name):
+    candidates = [udid for udid, device in devices.items()
+                  if device["default"] and device["name"] == name]
+    if len(candidates) > 1:
+        raise PoolError(f"Multiple devices match {name}. Inspect them before recovery.")
+    return candidates[0] if candidates else None
+
+
+def request_device(args):
+    parser = argparse.ArgumentParser(prog="sim-pool request")
+    for option in ("device", "runtime", "reason", "why-not-pool"):
+        parser.add_argument(f"--{option}", required=True)
+    request = {key: " ".join(value.split()) for key, value in vars(parser.parse_args(args)).items()}
+    if not all(request.values()):
+        raise PoolError("Specify the device, runtime, purpose, and why the current pool cannot do the job.")
+    if not all(request[key].isascii() and all(char.isalnum() or char in ".-" for char in request[key])
+               for key in ("device", "runtime")):
+        raise PoolError("Use CoreSimulator device and runtime identifiers.")
+    ticket = str(uuid.uuid4()).upper()
+    with locked():
+        state = read_state()
+        state.setdefault("requests", {})[ticket] = request
+        save_state(state)
+    print(ticket)
+    show_request(request)
+    print(f"Ask the user to review and run: sim-pool approve {ticket}")
+
+
+def show_request(request):
+    print(f"Device: {request['device']} · Runtime: {request['runtime']}")
+    print(f"Purpose: {request['reason']}")
+    print(f"Why the pool cannot be used: {request['why_not_pool']}")
+
+
+def approve_device(ticket):
+    with locked():
+        state = read_state()
+        request = state.get("requests", {}).get(ticket)
+        if not request:
+            raise PoolError("Request was not found or has already been used.")
+        show_request(request)
+        request["approved_until"] = time.time() + APPROVAL_TTL
+        save_state(state)
+    print(f"Approved one disposable simulator. Run sim-pool temporary {ticket} within 30 minutes.")
+
+
+def approved_request(state, ticket):
+    request = state.get("requests", {}).get(ticket)
+    if not request or request.get("approved_until", 0) <= time.time():
+        raise PoolError("Request requires approval, has expired, or has already been used.")
+    return request
+
+
+def start_temporary(value):
+    ticket = str(uuid.UUID(value)).upper()
+    request = reserve(ticket=ticket)
+    if request is None:
+        return 130
+    udid = ticket
+    try:
+        name = f"Sim Pool Temp {ticket}"
+        code = run_worker(ticket, SIMCTL + ["create", name, request["device"], request["runtime"]],
+                          timeout=120, stdout=subprocess.DEVNULL, cancellable=True)
+        if code == 130 and CANCELLED:
+            return 130
+        if code:
+            raise PoolError(f"simctl create exited with {code}.")
+        with locked():
+            state = read_state()
+            device = temporary_device(inventory(), name)
+            if device is None or device in state["leases"] or device in state["devices"]:
+                raise PoolError("Could not identify the new disposable simulator.")
+            state["leases"][device] = state["leases"].pop(ticket)
+            save_state(state)
+            udid = device
+    finally:
+        if udid == ticket:
+            cleanup(ticket)
+    return hold_lease(udid)
+
+
 def hold(value=None):
     requested = str(uuid.UUID(value)).upper() if value else None
     udid = reserve(interactive=True, requested=requested)
-    if udid is None:
-        return 130
+    return 130 if udid is None else hold_lease(udid)
+
+
+def hold_lease(udid):
     ready = False
     try:
         if not CANCELLED:
@@ -425,7 +532,7 @@ def main():
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["init", "add", "test", "hold", "status", "recover", "prune"])
+    parser.add_argument("command", choices=["init", "add", "test", "hold", "request", "approve", "temporary", "status", "recover", "prune"])
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     parsed = parser.parse_args()
     args = parsed.arguments
@@ -437,6 +544,12 @@ def main():
         return test(args)
     elif parsed.command == "hold" and len(args) <= 1:
         return hold(*args)
+    elif parsed.command == "request":
+        request_device(args)
+    elif parsed.command == "approve" and len(args) == 1:
+        approve_device(str(uuid.UUID(args[0])).upper())
+    elif parsed.command == "temporary" and len(args) == 1:
+        return start_temporary(args[0])
     elif parsed.command == "status" and not args:
         status()
     elif parsed.command == "recover" and len(args) == 1:
@@ -444,7 +557,7 @@ def main():
     elif parsed.command == "prune":
         return prune(args)
     else:
-        parser.error("Use init UDID UDID, add UDID, test [Xcode options], hold [UDID], status, recover UDID, or prune.")
+        parser.error("Invalid arguments for this command. See sim-pool --help.")
     return 0
 
 

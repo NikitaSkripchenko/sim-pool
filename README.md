@@ -124,6 +124,45 @@ manual Xcode or Simulator.app operations or indirect commands hidden in
 scripts. To remove it, remove its PreToolUse entry pointing to
 `sim-pool-hook` in each client configuration.
 
+## Request a temporary device
+
+Use an existing pool simulator or lease an existing special device first.
+Request a new simulator only when a required device type or runtime cannot
+be met by the existing ones. For example, iPhone screenshots cannot satisfy
+an iPad screenshot requirement.
+
+The agent requests the exact configuration and explains the deliverable
+and the mismatch with the pool:
+
+```sh
+sim-pool request \
+  --device com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
+  --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0 \
+  --reason "Capture the required iPad App Store screenshots" \
+  --why-not-pool "Both reusable devices are iPhones"
+```
+
+The agent shows the request to the user. In their own Terminal, the user
+can approve the request with `sim-pool approve REQUEST_ID`. An approval is
+valid once for 30 minutes. If it expires while the job waits, ask the user
+to approve again. The agent can then start:
+
+```sh
+sim-pool temporary REQUEST_ID
+```
+
+The command waits in the same queue before creating the simulator and
+prints a UDID after the simulator boots. Keep the command running and
+pass that UDID explicitly to interactive tools. Save screenshots and
+other deliverables outside the simulator. Ctrl-C releases the lease
+and deletes the temporary simulator. If the runner was killed or
+cleanup fails, use `sim-pool status` and `sim-pool recover` with the
+recorded identifier after its processes exit.
+
+The hooks block direct creation and the approval command on supported
+agent tool paths. The approval flow coordinates cooperative local
+agents. It does not isolate programs running under the same macOS account.
+
 ## Remove retired simulators
 
 Preview both the default set and Xcode's testing set. Pass the same keep list
